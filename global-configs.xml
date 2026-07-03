@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
+      xmlns:email="http://www.mulesoft.org/schema/mule/email"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+        http://www.mulesoft.org/schema/mule/email http://www.mulesoft.org/schema/mule/email/current/mule-email.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/sftp http://www.mulesoft.org/schema/mule/sftp/current/mule-sftp.xsd">
+
+    <!-- ================================================================
+         CONFIGURATION PROPERTIES
+         Loads environment-specific settings from config.yaml
+    ================================================================ -->
+    <configuration-properties
+        file="properties/config.yaml"
+        doc:name="Configuration Properties"
+        doc:description="Loads application configuration from config.yaml including file paths, scheduler settings, batch tuning, and email settings" />
+
+    <!-- ================================================================
+         FILE CONNECTOR - SOURCE (Read inventory CSV from Oracle WMS drop folder)
+         Watches the designated SFTP/local folder for the full inventory file
+    ================================================================ -->
+    <file:config
+        name="file-source-config"
+        doc:name="File Source Config"
+        doc:description="File connector configuration for reading the full inventory CSV file from the Oracle WMS source folder">
+        <file:connection workingDir="${file.source.directory}" />
+    </file:config>
+
+    <!-- ================================================================
+         FILE CONNECTOR - Target write error csv file 
+    ================================================================ -->
+    <file:config
+        name="file-error-config"
+        doc:name="File Source Config"
+        doc:description="File connector configuration for reading the full inventory CSV file from the Oracle WMS source folder">
+        <file:connection workingDir="${file.error.directory}" />
+    </file:config>
+
+
+    <!-- ================================================================
+         FILE CONNECTOR - TARGET (Write per-store inventory files for SFCC)
+         Writes store-level inventory CSV files to the SFCC consumption folder
+    ================================================================ -->
+    <file:config
+        name="file-target-config"
+        doc:name="File Target Config"
+        doc:description="File connector configuration for writing per-store inventory CSV files to the SFCC target folder at C:/Users/MdWasimAnsari/Documents/salesforcePoc">
+        <file:connection workingDir="${file.target.directory}" />
+    </file:config>
+
+    <!-- ================================================================
+         FILE CONNECTOR - ARCHIVE (Move processed files to prevent reprocessing)
+    ================================================================ -->
+    <file:config
+        name="file-archive-config"
+        doc:name="File Archive Config"
+        doc:description="File connector configuration for archiving processed inventory files to prevent duplicate processing">
+        <file:connection workingDir="${file.archive.directory}" />
+    </file:config>
+
+    <!-- ================================================================
+         EMAIL CONNECTOR - SMTP (Notifications to backend support team)
+         Sends alerts for: file-not-found, invalid records, system errors,
+         and successful completion summaries
+    ================================================================ -->
+    <email:smtp-config
+        name="email-smtp-config"
+        doc:name="Email SMTP Config"
+        doc:description="SMTP email configuration for sending operational notifications to the backend support team. Uses SMTP with STARTTLS on port 587. Credentials loaded from config.yaml. For production switch to email:smtps-connection with a proper TLS context on port 465.">
+        <email:smtp-connection
+            host="${email.smtp.host}"
+            port="${email.smtp.port}"
+            user="${email.smtp.username}"
+            password="${email.smtp.password}" >
+			<email:properties >
+				<email:property key="mail.smtp.starttls.enable" value="true" />
+			</email:properties>
+		</email:smtp-connection>
+    </email:smtp-config>
+
+
+    <!-- ================================================================
+         GLOBAL ERROR HANDLER
+         Catches all unhandled errors across all flows, logs and notifies
+    ================================================================ -->
+    <sftp:config name="SFTP_List" doc:name="SFTP List" doc:id="d6b42998-8820-46f8-951c-af5405d3dc08" >
+		<sftp:connection workingDir="/input" host="ap-southeast-1.sftpcloud.io" username="30199117e0fd43318a59ae03fe989223" password="4BIyjT1ht6U4HOHq1YLTqmsHvanbybwg" />
+	</sftp:config>
+    <sftp:config name="SFTP_Input" doc:name="SFTP List" doc:id="cb97bb91-06c8-4743-9258-1c87e0593c55" >
+		<sftp:connection workingDir="/input" host="ap-southeast-1.sftpcloud.io" username="30199117e0fd43318a59ae03fe989223" password="4BIyjT1ht6U4HOHq1YLTqmsHvanbybwg" />
+	</sftp:config>
+    <sftp:config name="SFTP_Error" doc:name="SFTP List" doc:id="8d707f0f-d2ff-4442-a5bd-891e09f1f8db" >
+		<sftp:connection workingDir="/error" host="ap-southeast-1.sftpcloud.io" username="30199117e0fd43318a59ae03fe989223" password="4BIyjT1ht6U4HOHq1YLTqmsHvanbybwg" />
+	</sftp:config>
+    <sftp:config name="SFTP_Archive" doc:name="SFTP List" doc:id="f00314d5-c51f-431e-95dc-aac635d5c916" >
+		<sftp:connection workingDir="/archive" host="ap-southeast-1.sftpcloud.io" username="30199117e0fd43318a59ae03fe989223" password="4BIyjT1ht6U4HOHq1YLTqmsHvanbybwg" />
+	</sftp:config>
+    <sftp:config name="SFTP_Success" doc:name="SFTP List" doc:id="fddbb6aa-125f-44a1-8474-00a9a29200eb" >
+		<sftp:connection workingDir="/success" host="ap-southeast-1.sftpcloud.io" username="30199117e0fd43318a59ae03fe989223" password="4BIyjT1ht6U4HOHq1YLTqmsHvanbybwg" />
+	</sftp:config>				
+	<error-handler
+        name="global-error-handler"
+        doc:name="Global Error Handler"
+        doc:description="Catches all unhandled exceptions from any flow in the application. Logs the error with full context and triggers an email notification to the backend support team">
+
+        <!-- Handle connectivity and I/O errors -->
+        <on-error-propagate
+            type="FILE:CONNECTIVITY, FILE:ILLEGAL_PATH, FILE:ACCESS_DENIED, FILE:FILE_ALREADY_EXISTS"
+            doc:name="File System Error"
+            doc:description="Handles File connector errors such as path issues, permission denials, and connectivity failures. Propagates after logging and notification.">
+            <logger
+                level="ERROR"
+                message="#['[SYSTEM ERROR] File operation failed | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Error: ' ++ error.description ++ ' | Type: ' ++ error.errorType.identifier]"
+                doc:name="Log File System Error"
+                doc:description="Logs file system error details with correlation ID for traceability" />
+            <flow-ref
+                name="notify-system-error-subflow"
+                doc:name="Notify System Error"
+                doc:description="Sends email notification to backend support team about the file system error" />
+        </on-error-propagate>
+
+        <!-- Handle email and connectivity errors gracefully (non-fatal) -->
+        <on-error-continue
+            type="EMAIL:CONNECTIVITY, EMAIL:SEND, MULE:CONNECTIVITY"
+            doc:name="Connectivity Error"
+            doc:description="Handles connectivity errors. Uses on-error-continue to avoid masking the original business error.">
+            <logger
+                level="ERROR"
+                message="#['[CONNECTIVITY ERROR] Unable to send notification email or connect | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Error: ' ++ error.description]"
+                doc:name="Log Connectivity Error"
+                doc:description="Logs connectivity error; processing continues since email failure should not block inventory sync" />
+        </on-error-continue>
+
+        <!-- Catch-all for any unknown/unexpected errors -->
+        <on-error-propagate
+            type="ANY"
+            doc:name="Unexpected Error"
+            doc:description="Catch-all handler for any unclassified exception. Logs full error detail and sends critical alert to support team.">
+            <logger
+                level="ERROR"
+                message="#['[CRITICAL ERROR] Unexpected error in inventory sync | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Error: ' ++ error.description ++ ' | Type: ' ++ error.errorType.identifier ++ ' | Cause: ' ++ (error.cause.message default 'N/A')]"
+                doc:name="Log Unexpected Error"
+                doc:description="Logs all details of the unexpected error with correlation ID and stack trace info" />
+            <flow-ref
+                name="notify-system-error-subflow"
+                doc:name="Notify System Error"
+                doc:description="Sends critical error alert email to backend support team" />
+        </on-error-propagate>
+    </error-handler>
+
+</mule>

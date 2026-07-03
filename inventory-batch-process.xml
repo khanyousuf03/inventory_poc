@@ -1,0 +1,281 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:batch="http://www.mulesoft.org/schema/mule/batch"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/batch http://www.mulesoft.org/schema/mule/batch/current/mule-batch.xsd
+http://www.mulesoft.org/schema/mule/sftp http://www.mulesoft.org/schema/mule/sftp/current/mule-sftp.xsd">
+
+    <!-- ===================================================================
+         SYSTEM LAYER: Read CSV with streaming, dispatch to Batch Job
+    =================================================================== -->
+    <flow name="read-and-batch-process-inventory-flow"
+        doc:name="Read and Batch Process Inventory Flow"
+        doc:description="System Layer: Reads the tab-delimited inventory CSV (1 GB) as a streaming iterator and dispatches to the Batch Job.">
+
+        <logger level="INFO"
+            message="#['[READ] Reading inventory file | CorrelationId: ' ++ vars.correlationId ++ ' | File: ' ++ vars.sourceFileName]"
+            doc:name="Log File Read Start"
+            doc:description="Logs the start of the streaming CSV file read" />
+
+        <file:read
+            config-ref="file-source-config"
+            path="${file.source.filename}"
+            outputMimeType="application/octet-stream"
+            doc:name="Read Inventory File as Binary Stream"
+            doc:description="Reads the file as a raw binary stream. The DataWeave read() function below will parse the bytes as tab-separated CSV using the escape sequence separator.">
+            <non-repeatable-stream />
+        </file:read>
+
+        <!-- [STUDIO:"Read Input Fils"]<sftp:read doc:name="Read Input Fils" doc:id="7ed6ace7-9993-445a-84ff-860dd81dbb39" config-ref="SFTP_Input" path="/input"/> [STUDIO] -->
+		<ee:transform doc:name="Parse Tab-Separated CSV"
+            doc:description="Parses the binary stream as a tab-separated CSV using DataWeave read() function. The separator value is the string backslash-t which DataWeave interprets as the escape sequence for the tab character. streaming=true returns a lazy iterator for 1 GB support.">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+read(payload, "application/csv", {separator: "\t", header: true, streaming: true})]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <set-variable variableName="invalidRecordsFile"
+            value="#['invalid_records_' ++ vars.correlationId ++ '.csv']"
+            doc:name="Set Invalid Records Filename"
+            doc:description="Unique per-run error filename for collecting invalid records" />
+
+        <logger level="INFO"
+            message="#['[READ-OK] CSV parsed. Launching batch job | CorrelationId: ' ++ vars.correlationId]"
+            doc:name="Log Batch Launch"
+            doc:description="Confirms CSV is parsed and batch job is starting" />
+
+        <flow-ref name="inventory-batch-job-flow"
+            doc:name="Run Inventory Batch Job"
+            doc:description="Executes the batch job: normalise+validate, write-invalid, write-valid-per-store" />
+
+        <flow-ref name="archive-source-file-subflow"
+            doc:name="Archive Source File"
+            doc:description="Moves processed source file to archive folder" />
+
+        <error-handler doc:name="Read Error Handler" doc:description="Propagates file-read and batch errors">
+            <on-error-propagate type="ANY"
+                doc:name="File Read Error"
+                doc:description="Propagates to caller for system error notification">
+                <logger level="ERROR"
+                    message="#['[READ-ERROR] ' ++ error.description ++ ' | CorrelationId: ' ++ vars.correlationId]"
+                    doc:name="Log Read Error"
+                    doc:description="Logs file-read or batch-dispatch error" />
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+
+    <!-- ===================================================================
+         PROCESS LAYER: Three-step Batch Job
+    =================================================================== -->
+    <flow name="inventory-batch-job-flow"
+        doc:name="Inventory Batch Job Flow"
+        doc:description="Core Batch Job. Steps 2 and 3 use payload.isValid in acceptExpression (vars do NOT cross batch step boundaries; only payload does).">
+
+        <set-variable variableName="batchStartTime" value="#[now()]"
+            doc:name="Record Batch Start Time"
+            doc:description="Captures batch start time" />
+
+        <batch:job jobName="inventory-batch-job"
+            maxConcurrency="${batch.maxConcurrency}"
+            blockSize="${batch.blockSize}"
+            doc:name="Inventory Processing Batch Job"
+            doc:description="Single-threaded batch (0.2 vCore). blockSize=2000 for efficient aggregator grouping.">
+
+            <batch:process-records>
+
+                <batch:step name="normalise-and-validate"
+                    doc:name="Normalise and Validate Record"
+                    doc:description="Embeds isValid and errors into the record payload in ONE DataWeave script so Steps 2 and 3 can use payload.isValid in acceptExpression.">
+                    <ee:transform doc:name="Normalise and Embed Validation Result"
+                        doc:description="Trims fields, evaluates 3 business rules, returns {SKU,StoreId,Type,Quantity,Timestamp,isValid,errors}.">
+                        <ee:message>
+                            <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+do {
+  var sku   = (payload["SKU"]       as String default "") replace /^\s+|\s+$/ with ""
+  var sid   = (payload["StoreId"]   as String default "") replace /^\s+|\s+$/ with ""
+  var typ   = (payload["Type"]      as String default "") replace /^\s+|\s+$/ with ""
+  var qty   = (payload["Quantity"]  as String default "") replace /^\s+|\s+$/ with ""
+  var ts    = (payload["Timestamp"] as String default "") replace /^\s+|\s+$/ with ""
+  var allPresent = (sizeOf(sku) > 0) and (sizeOf(sid) > 0) and (sizeOf(typ) > 0) and (sizeOf(qty) > 0) and (sizeOf(ts) > 0)
+  var validQty   = allPresent and (qty matches /^[0-9]+$/)
+  var validType  = allPresent and (typ == "Standard" or typ == "Backorder")
+  var ok         = allPresent and validQty and validType
+  ---
+  {
+    SKU:       sku,
+    StoreId:   sid,
+    Type:      typ,
+    Quantity:  qty,
+    Timestamp: ts,
+    isValid:   ok,
+    errors: if (ok) "" else
+      ([
+        if (sizeOf(sku) == 0) "SKU is mandatory"                                       else null,
+        if (sizeOf(sid) == 0) "StoreId is mandatory"                                   else null,
+        if (sizeOf(typ) == 0) "Type is mandatory"                                      else null,
+        if (sizeOf(qty) == 0) "Quantity is mandatory"                                  else null,
+        if (sizeOf(ts)  == 0) "Timestamp is mandatory"                                 else null,
+        if (sizeOf(qty) > 0 and !(qty matches /^[0-9]+$/))
+          ("Quantity '" ++ qty ++ "' must be a whole number (no decimals)")            else null,
+        if (sizeOf(typ) > 0 and typ != "Standard" and typ != "Backorder")
+          ("Type '" ++ typ ++ "' must be Standard or Backorder")                       else null
+      ] filter ($ != null)) joinBy "; "
+  }
+}]]></ee:set-payload>
+                        </ee:message>
+                    </ee:transform>
+                    <logger level="DEBUG"
+                        message="#['[V] SKU=' ++ (payload.SKU default '') ++ ' Store=' ++ (payload.StoreId default '') ++ ' isValid=' ++ (payload.isValid as String) ++ (if (!payload.isValid) ' | ' ++ payload.errors else '')]"
+                        doc:name="Debug Validation" doc:description="Per-record debug log" />
+                </batch:step>
+
+                <batch:step name="write-invalid-records"
+                    acceptExpression="#[!payload.isValid]"
+                    doc:name="Write Invalid Records (Aggregated)"
+                    doc:description="Aggregates invalid records per block and writes in ONE file:write.">
+                    <batch:aggregator size="${batch.blockSize}">
+                        <ee:transform doc:name="Build Invalid CSV Block"
+                            doc:description="Builds multi-line CSV for all invalid records in this block.">
+                            <ee:message>
+                                <ee:set-payload><![CDATA[%dw 2.0
+output text/plain
+---
+(payload map (r) ->
+  (r.SKU       default "") ++ "," ++
+  (r.StoreId   default "") ++ "," ++
+  (r.Type      default "") ++ "," ++
+  (r.Quantity  default "") ++ "," ++
+  (r.Timestamp default "") ++ ",\"" ++
+  (r.errors    default "VALIDATION_ERROR") ++ "\""
+) joinBy "\n"]]></ee:set-payload>
+                            </ee:message>
+                        </ee:transform>
+                        <!-- [STUDIO:"Write"]<sftp:write doc:name="Write" doc:id="4b62750e-a571-4482-bb0f-97420b65e82b" config-ref="SFTP_Success" path="#[vars.invalidRecordsFile&#93;"/> [STUDIO] -->
+						<file:write config-ref="file-error-config"
+                            path="#[vars.invalidRecordsFile]"
+                            mode="APPEND"
+                            doc:name="Write Invalid Records Block"
+                            doc:description="One file:write per block for all invalid records" />
+                    </batch:aggregator>
+                </batch:step>
+
+                <batch:step name="write-valid-records-per-store"
+                    acceptExpression="#[payload.isValid]"
+                    doc:name="Write Valid Records Per Store (Aggregated)"
+                    doc:description="Groups valid records by StoreId and writes ONE CSV chunk per store per block.">
+                    <batch:aggregator size="${batch.blockSize}">
+                        <ee:transform doc:name="Group Records by StoreId"
+                            doc:description="Groups valid records by StoreId. Returns Map with multi-line CSV per store.">
+                            <ee:message>
+                                <ee:set-payload><![CDATA[%dw 2.0
+output application/java
+---
+payload
+  groupBy ($.StoreId)
+  mapObject ((records, storeId) -> {
+    (storeId): (records map (r) ->
+      (r.SKU       default "") ++ "," ++
+      (r.StoreId   default "") ++ "," ++
+      (r.Type      default "") ++ "," ++
+      (r.Quantity  default "") ++ "," ++
+      (r.Timestamp default "")
+    ) joinBy "\n"
+  })]]></ee:set-payload>
+                            </ee:message>
+                        </ee:transform>
+                        <foreach collection="#[payload pluck {storeId: $$, content: $}]"
+                            doc:name="Write Per-Store Chunk"
+                            doc:description="One file:write per store per block.">
+                            <set-variable variableName="currentStoreId"
+                                value="#[payload.storeId]"
+                                doc:name="Save Store ID" doc:description="Save before payload overwrite" />
+                            <set-payload value="#[payload.content ++ '\n']"
+                                doc:name="Set CSV Content" doc:description="Multi-line CSV with trailing newline" />
+                            <!-- [STUDIO:"Write"]<sftp:write doc:name="Write" doc:id="cc5ae515-1bd9-41ab-b9c1-2a260e8ba0e7" config-ref="SFTP_Error" path="#['inventory_' ++ vars.currentStoreId ++ '_' ++ vars.processDate ++ '.csv'&#93;"/> [STUDIO] -->
+							<file:write config-ref="file-target-config"
+                                path="#['inventory_' ++ vars.currentStoreId ++ '_' ++ vars.processDate ++ '.csv']"
+                                mode="APPEND"
+                                createParentDirectories="true"
+                                doc:name="Append Store Inventory"
+                                doc:description="Appends this block's records for the store to inventory_{storeId}_{DD-MM-YYYY}.csv" />
+                        </foreach>
+                    </batch:aggregator>
+                </batch:step>
+
+            </batch:process-records>
+
+            <batch:on-complete doc:name="Batch On-Complete"
+                doc:description="Logs batch stats, sends notifications.">
+                <logger level="INFO"
+                    message="#['[BATCH-DONE] CorrelationId: ' ++ vars.correlationId ++ ' | Total: ' ++ (payload.totalRecords as String default '0') ++ ' | Valid: ' ++ (payload.successfulRecords as String default '0') ++ ' | Invalid: ' ++ (payload.failedRecords as String default '0')]"
+                    doc:name="Log Batch Stats" doc:description="Logs final batch record counts" />
+                <set-variable variableName="batchSummary"
+                    value="#[{successfulRecords: payload.successfulRecords, failedRecords: payload.failedRecords, totalRecords: payload.totalRecords, correlationId: vars.correlationId, processDate: vars.processDate}]"
+                    doc:name="Store Batch Summary" doc:description="Saves stats for email templates" />
+                <choice doc:name="Invalid Records?" doc:description="Send warning if any records failed">
+                    <when expression="#[(payload.failedRecords default 0) > 0]"
+                        doc:name="Yes - Notify" doc:description="Send invalid records warning">
+                        <logger level="WARN"
+                            message="#['[INVALID] ' ++ (payload.failedRecords as String default '0') ++ ' invalid records | CorrelationId: ' ++ vars.correlationId]"
+                            doc:name="Log Invalid Count" doc:description="Logs invalid count" />
+                        <flow-ref name="notify-invalid-records-subflow"
+                            doc:name="Send Invalid Records Email" doc:description="HTML warning email" />
+                    </when>
+                    <otherwise doc:name="No - All Valid" doc:description="All records valid">
+                        <logger level="INFO"
+                            message="#['[CLEAN] All records valid | CorrelationId: ' ++ vars.correlationId]"
+                            doc:name="Log Clean Run" doc:description="All records passed validation" />
+                    </otherwise>
+                </choice>
+                <flow-ref name="notify-success-summary-subflow"
+                    doc:name="Send Success Summary" doc:description="HTML success summary email" />
+            </batch:on-complete>
+
+        </batch:job>
+
+        <error-handler doc:name="Batch Job Error Handler" doc:description="Propagates batch errors">
+            <on-error-propagate type="ANY"
+                doc:name="Batch Error" doc:description="Propagates for error notification">
+                <logger level="ERROR"
+                    message="#['[BATCH-ERROR] ' ++ error.description ++ ' | CorrelationId: ' ++ vars.correlationId]"
+                    doc:name="Log Batch Error" doc:description="Logs batch error" />
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+
+    <!-- ===================================================================
+         SYSTEM LAYER: Archive Source File
+    =================================================================== -->
+    <sub-flow name="archive-source-file-subflow"
+        doc:name="Archive Source File"
+        doc:description="Moves the processed inventory CSV to archive with timestamp prefix.">
+        <logger level="INFO"
+            message="#['[ARCHIVE] Archiving | CorrelationId: ' ++ vars.correlationId]"
+            doc:name="Log Archive" doc:description="Logs archive start" />
+        <!-- [STUDIO:"Move to Archive"]<file:move config-ref="file-source-config"
+            sourcePath="${file.source.filename}"
+            targetPath="${file.archive.directory}"
+            renameTo="#[now() as String {format: 'yyyyMMdd-HHmmss'} ++ '_' ++ vars.sourceFileName&#93;"
+            doc:name="Move to Archive"
+            doc:description="Moves source CSV to archive using renameTo (correct pattern vs targetPath+createParentDirs which creates directories)" /> [STUDIO] -->
+        <sftp:move doc:name="Move" doc:id="a81fa051-fe85-4626-82b2-b0926ba4d992" renameTo="#[now() as String {format: 'yyyyMMdd-HHmmss'} ++ '_' ++ vars.sourceFileName]" sourcePath="${file.source.filename}" config-ref="SFTP_Archive" targetPath="${file.archive.directory}"/>
+		<logger level="INFO"
+            message="#['[ARCHIVE-OK] Archived | CorrelationId: ' ++ vars.correlationId]"
+            doc:name="Log Archive Done" doc:description="Confirms archive" />
+    </sub-flow>
+
+</mule>

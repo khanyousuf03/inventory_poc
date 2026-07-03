@@ -1,0 +1,202 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+http://www.mulesoft.org/schema/mule/sftp http://www.mulesoft.org/schema/mule/sftp/current/mule-sftp.xsd">
+
+    <!--
+    ================================================================================
+    EXPERIENCE LAYER - Inventory Sync Orchestrator
+    ================================================================================
+    Architecture:   API-Led Connectivity (Experience → Process → System layers)
+    Trigger:        Daily at 4 AM (configurable via cron in config.yaml)
+    Responsibility: Orchestrates the full inventory sync workflow:
+                    1. Initialise context (correlationId, processDate)
+                    2. Delegate to Process layer: check file existence
+                    3. If file found → delegate to Process layer: read and batch process
+                    4. If file not found → trigger alert notification
+    NFRs Addressed: Scheduling, Correlation tracking, Graceful error propagation
+    ================================================================================
+    -->
+
+    <!-- ===================================================================
+         MAIN SCHEDULER FLOW (Experience Layer)
+         Triggers every day at 4 AM, initialises context, delegates downstream
+    =================================================================== -->
+    <http:listener-config name="HTTP_Listener_config" doc:name="HTTP Listener config" doc:id="1bb314a7-1163-4205-a6d6-02a0f2521335" >
+		<http:listener-connection host="0.0.0.0" port="8081" />
+	</http:listener-config>
+	<flow
+        name="inventory-scheduler-flow"
+        doc:name="Inventory Scheduler Flow"
+        doc:description="Experience Layer: Entry point for daily inventory synchronization. Triggered by cron at 4 AM, sets up execution context (correlationId, processDate), and delegates to the process layer orchestrator."
+        initialState="started">
+
+        <!-- Trigger: Daily at 4 AM via cron scheduler -->
+        <scheduler
+            doc:name="Daily 4AM Scheduler"
+            doc:description="Triggers the inventory sync job every day at 4:00 AM in the configured timezone. Supports NFR: scheduled execution without manual intervention.">
+            <scheduling-strategy>
+                <cron
+                    expression="${scheduler.cron}"
+                    timeZone="${scheduler.timezone}" />
+            </scheduling-strategy>
+        </scheduler>
+
+        <!-- Generate unique correlation ID for end-to-end traceability -->
+		<set-variable
+            variableName="correlationId"
+            value="#[app.name ++ '-' ++ now() as String {format: 'yyyyMMdd-HHmmss'} ++ '-' ++ uuid()]"
+            doc:name="Set Correlation ID"
+            doc:description="Generates a unique correlation ID (app-date-time-uuid) for tracing this execution across all logs, notifications and output files" />
+
+        <!-- Capture the process date for use in output file naming (DD-MM-YYYY) -->
+        <set-variable
+            variableName="processDate"
+            value="#[now() as Date as String {format: 'dd-MM-yyyy'}]"
+            doc:name="Set Process Date"
+            doc:description="Captures the current date formatted as DD-MM-YYYY, used in output file names: inventory_{storeId}_{DD-MM-YYYY}.csv" />
+
+        <!-- Set the source filename for reference throughout the flow -->
+        <set-variable
+            variableName="sourceFileName"
+            value="${file.source.filename}"
+            doc:name="Set Source Filename"
+            doc:description="Stores the expected source inventory filename from configuration properties for consistent reference" />
+
+        <logger
+            level="INFO"
+            message="#['[START] Inventory sync job started | CorrelationId: ' ++ vars.correlationId ++ ' | ProcessDate: ' ++ vars.processDate ++ ' | SourceFile: ' ++ vars.sourceFileName]"
+            doc:name="Log Job Start"
+            doc:description="Logs the start of the inventory sync job with correlation ID, process date, and source filename for observability" />
+
+        <!-- Delegate to process layer: check file existence and route accordingly -->
+        <flow-ref
+            name="check-and-route-inventory-flow"
+            doc:name="Check and Route Inventory"
+            doc:description="Delegates to the Process Layer to check if the inventory file exists in the source folder and routes to the appropriate handler" />
+
+        <logger
+            level="INFO"
+            message="#['[COMPLETE] Inventory sync job completed | CorrelationId: ' ++ vars.correlationId ++ ' | Duration: completed']"
+            doc:name="Log Job Complete"
+            doc:description="Logs the successful completion of the full inventory sync job" />
+
+        <!-- Flow-level error handler: catches errors specific to the scheduler flow -->
+        <error-handler doc:name="Scheduler Flow Error Handler" doc:description="Catches and handles all errors thrown within the scheduler flow">
+            <on-error-continue
+                type="ANY"
+                doc:name="Handle Scheduler Error"
+                doc:description="Catches any unhandled exception from the scheduler flow. Logs the error and sends an alert, then continues so the scheduler is not disabled by a runtime error.">
+                <logger
+                    level="ERROR"
+                    message="#['[SCHEDULER ERROR] Inventory sync job failed | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Error: ' ++ error.description ++ ' | ErrorType: ' ++ error.errorType.identifier]"
+                    doc:name="Log Scheduler Error"
+                    doc:description="Logs the full error detail with correlation ID when the scheduler flow itself encounters an error" />
+                <flow-ref
+                    name="notify-system-error-subflow"
+                    doc:name="Send System Error Alert"
+                    doc:description="Triggers email notification to backend support team about the scheduler-level failure" />
+            </on-error-continue>
+        </error-handler>
+    </flow>
+
+
+    <!-- ===================================================================
+         FILE CHECK AND ROUTING FLOW (Process Layer - Availability Check)
+         Checks if the inventory file exists; routes to process or notify-missing
+    =================================================================== -->
+    <flow
+        name="check-and-route-inventory-flow"
+        doc:name="Check and Route Inventory Flow"
+        doc:description="Process Layer: Checks whether the full inventory CSV file exists in the source directory. Routes to batch processing if found, or triggers email alert if missing.">
+
+        <logger
+            level="INFO"
+            message="#['[FILE-CHECK] Checking for inventory file | CorrelationId: ' ++ vars.correlationId ++ ' | Directory: ${file.source.directory} | File: ' ++ vars.sourceFileName]"
+            doc:name="Log File Check"
+            doc:description="Logs the file existence check with the source directory and filename being verified" />
+
+        <!-- List files in the source directory matching the expected filename -->
+        <!-- [STUDIO:"List"]<sftp:list doc:id="4ad4df85-ecf4-4062-89e0-f0efd4475d26" config-ref="SFTP_List" directoryPath="/input"/> [STUDIO] -->
+		<file:list
+            config-ref="file-source-config"
+            directoryPath="."
+            doc:name="List Source Directory"
+            doc:description="Lists all files in the configured source directory to check for the presence of the daily inventory CSV file">
+            <file:matcher
+                filenamePattern="${file.source.filename}"
+                doc:name="Match Inventory Filename"
+                doc:description="Filters listing to only return files matching the expected inventory filename pattern" />
+        </file:list>
+
+        <!-- Route based on whether the file was found -->
+        <choice
+            doc:name="File Found?"
+            doc:description="Routes processing based on whether the inventory CSV file exists in the source directory">
+
+            <!-- File NOT found: trigger alert and stop processing -->
+            <when
+                expression="#[isEmpty(payload)]"
+                doc:name="File Not Found"
+                doc:description="Handles the case when no inventory file is found in the source directory at the expected time">
+                <logger
+                    level="WARN"
+                    message="#['[FILE-MISSING] Inventory file not found | CorrelationId: ' ++ vars.correlationId ++ ' | Expected: ${file.source.directory}/${file.source.filename}']"
+                    doc:name="Log File Missing Warning"
+                    doc:description="Logs a warning that the expected inventory file was not found in the source directory" />
+                <flow-ref
+                    name="notify-file-not-found-subflow"
+                    doc:name="Send File-Not-Found Alert"
+                    doc:description="Triggers email notification to backend support team that the inventory file is missing" />
+            </when>
+
+            <!-- File FOUND: proceed to batch processing -->
+            <otherwise
+                doc:name="File Found - Process"
+                doc:description="Proceeds to batch processing when the inventory file is found">
+                <logger
+                    level="INFO"
+                    message="#['[FILE-FOUND] Inventory file found | CorrelationId: ' ++ vars.correlationId ++ ' | File: ' ++ payload[0].attributes.fileName ++ ' | Size: ' ++ payload[0].attributes.size ++ ' bytes']"
+                    doc:name="Log File Found"
+                    doc:description="Logs confirmation that the inventory file was found with its size and name" />
+                <!-- Delegate to system layer: read and batch process the file -->
+                <flow-ref
+                    name="read-and-batch-process-inventory-flow"
+                    doc:name="Read and Batch Process Inventory"
+                    doc:description="Delegates to the System Layer to read the CSV file and execute the batch processing job" />
+            </otherwise>
+        </choice>
+
+        <error-handler doc:name="File Check Error Handler" doc:description="Handles errors during file existence check">
+            <on-error-propagate
+                type="FILE:ILLEGAL_PATH, FILE:ACCESS_DENIED"
+                doc:name="File Access Error"
+                doc:description="Propagates file access errors (bad path, permissions) after logging for the global handler to send notification">
+                <logger
+                    level="ERROR"
+                    message="#['[FILE-ACCESS-ERROR] Cannot access source directory | CorrelationId: ' ++ vars.correlationId ++ ' | Error: ' ++ error.description]"
+                    doc:name="Log File Access Error"
+                    doc:description="Logs the file access error for diagnosis" />
+            </on-error-propagate>
+            <on-error-propagate
+                type="ANY"
+                doc:name="File Check Error"
+                doc:description="Propagates unexpected errors during file check to the scheduler flow error handler">
+                <logger
+                    level="ERROR"
+                    message="#['[FILE-CHECK-ERROR] Unexpected error checking file | CorrelationId: ' ++ vars.correlationId ++ ' | Error: ' ++ error.description]"
+                    doc:name="Log Unexpected File Check Error"
+                    doc:description="Logs any unexpected error during the file existence check" />
+            </on-error-propagate>
+        </error-handler>
+    </flow>
+
+</mule>

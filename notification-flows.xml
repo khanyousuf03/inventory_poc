@@ -1,0 +1,262 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:sftp="http://www.mulesoft.org/schema/mule/sftp"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:file="http://www.mulesoft.org/schema/mule/file"
+      xmlns:email="http://www.mulesoft.org/schema/mule/email"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/file http://www.mulesoft.org/schema/mule/file/current/mule-file.xsd
+        http://www.mulesoft.org/schema/mule/email http://www.mulesoft.org/schema/mule/email/current/mule-email.xsd
+http://www.mulesoft.org/schema/mule/sftp http://www.mulesoft.org/schema/mule/sftp/current/mule-sftp.xsd">
+
+    <!--
+    ================================================================================
+    SYSTEM LAYER - Notification Sub-Flows (Parse Template + Email Connector)
+    ================================================================================
+    Email bodies are rendered using Mule's Parse Template component from external
+    HTML template files stored in src/main/resources/templates/email/.
+    This separates presentation (HTML) from integration logic (flow XML) —
+    templates can be updated without touching the Mule flows.
+
+    Template files and the variables they consume:
+      file-not-found-email.html  → vars.correlationId, processDate, sourceDirectory,
+                                    sourceFilename
+      invalid-records-email.html → vars.correlationId, processDate, batchSummary,
+                                    invalidRecordsContent, targetDirectory
+      system-error-email.html    → vars.correlationId, processDate, errorType,
+                                    errorDescription, errorTimestamp, sourceDirectory
+      success-summary-email.html → vars.correlationId, processDate, batchSummary,
+                                    targetDirectory
+    ================================================================================
+    -->
+
+
+    <!-- ===================================================================
+         SUB-FLOW 1: File Not Found Notification
+         Triggered when the expected inventory CSV is absent at 4 AM
+    =================================================================== -->
+    <sub-flow name="notify-file-not-found-subflow"
+        doc:name="Notify File Not Found"
+        doc:description="System Layer: Sets template variables, renders file-not-found-email.html via Parse Template, and sends the HTML alert to the backend support team.">
+
+        <logger level="WARN"
+            message="#['[NOTIFY] File-not-found alert | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | To: ${email.support.to}']"
+            doc:name="Log File-Not-Found Alert"
+            doc:description="Logs that the file-not-found alert is being dispatched" />
+
+        <!-- Set variables consumed by the HTML template -->
+        <set-variable variableName="sourceDirectory"
+            value="${file.source.directory}"
+            doc:name="Set sourceDirectory"
+            doc:description="Provides the source folder path to the Parse Template for display in the email" />
+        <set-variable variableName="sourceFilename"
+            value="${file.source.filename}"
+            doc:name="Set sourceFilename"
+            doc:description="Provides the expected filename to the Parse Template for display in the email" />
+
+        <!-- Render HTML body from external template -->
+        <parse-template
+            location="templates/email/file-not-found-email.html"
+            doc:name="Render File-Not-Found Email Template"
+            doc:description="Renders file-not-found-email.html with vars.correlationId, processDate, sourceDirectory, sourceFilename injected as #[] expressions. Output is the HTML email body." />
+
+        <email:send config-ref="email-smtp-config"
+            fromAddress="${email.from}"
+            subject="${email.subject.fileNotFound}"
+            doc:name="Send File-Not-Found Alert Email"
+            doc:description="Sends the rendered HTML alert email to the backend support team distribution list via SMTP">
+            <email:to-addresses>
+                <email:to-address value="${email.support.to}" />
+            </email:to-addresses>
+            <email:body contentType="text/html">
+                <email:content>#[payload]</email:content>
+            </email:body>
+        </email:send>
+
+        <logger level="INFO"
+            message="#['[NOTIFY-SENT] File-not-found alert dispatched | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN')]"
+            doc:name="Log Alert Sent"
+            doc:description="Confirms the file-not-found alert email was dispatched" />
+    </sub-flow>
+
+
+    <!-- ===================================================================
+         SUB-FLOW 2: Invalid Records Notification
+         Triggered from batch on-complete when failedRecords > 0
+    =================================================================== -->
+    <sub-flow name="notify-invalid-records-subflow"
+        doc:name="Notify Invalid Records"
+        doc:description="System Layer: Reads the per-run invalid records error CSV, sets template variables, renders invalid-records-email.html via Parse Template, and sends the HTML warning to the backend support team.">
+
+        <logger level="WARN"
+            message="#['[NOTIFY] Invalid-records notification | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Failed: ' ++ (vars.batchSummary.failedRecords as String default '0')]"
+            doc:name="Log Invalid Records Notification"
+            doc:description="Logs that the invalid-records warning is being sent" />
+
+        <!-- Default content if error file cannot be read -->
+        <set-variable variableName="invalidRecordsContent"
+            value="#['(No details available - error file could not be read)']"
+            doc:name="Init Invalid Records Content"
+            doc:description="Default content for template if the error CSV cannot be read" />
+
+        <!-- Attempt to read the invalid records error CSV written during batch -->
+        <try doc:name="Read Error CSV File"
+            doc:description="Reads the per-run invalid records CSV. Continues gracefully if absent.">
+            <!-- [STUDIO:"Read Invalid Records Error File"]<file:read config-ref="file-source-config"
+                path="#[vars.invalidRecordsFile default 'invalid_records.csv'&#93;"
+                outputMimeType="text/plain"
+                doc:name="Read Invalid Records Error File"
+                doc:description="Reads the error CSV written by the batch job with invalid record details" /> [STUDIO] -->
+            <sftp:read doc:name="Read" doc:id="5cf6ce8b-59bf-4a3f-81e6-0240246e44e6" config-ref="SFTP_Error" path="#[vars.invalidRecordsFile default 'invalid_records.csv']"/>
+			<set-variable variableName="invalidRecordsContent"
+                value="#[payload]"
+                doc:name="Store Error File Content"
+                doc:description="Stores invalid records CSV content for the Parse Template" />
+            <error-handler>
+                <on-error-continue type="ANY"
+                    doc:name="Error File Not Found"
+                    doc:description="Continues gracefully if the error CSV cannot be read">
+                    <logger level="WARN"
+                        message="#['[NOTIFY-WARN] Cannot read error file: ' ++ (vars.invalidRecordsFile default 'N/A') ++ ' | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN')]"
+                        doc:name="Log Error File Read Failure"
+                        doc:description="Logs that the error file could not be read; email sent with summary stats only" />
+                </on-error-continue>
+            </error-handler>
+        </try>
+
+        <!-- Set variables consumed by the HTML template -->
+        <set-variable variableName="targetDirectory"
+            value="${file.target.directory}"
+            doc:name="Set targetDirectory"
+            doc:description="Provides the SFCC output folder path to the Parse Template" />
+
+        <!-- Render HTML body from external template -->
+        <parse-template
+            location="templates/email/invalid-records-email.html"
+            doc:name="Render Invalid Records Email Template"
+            doc:description="Renders invalid-records-email.html with vars.correlationId, processDate, batchSummary, invalidRecordsContent, targetDirectory injected. Output is the HTML warning email body." />
+
+        <email:send config-ref="email-smtp-config"
+            fromAddress="${email.from}"
+            subject="${email.subject.invalidRecords}"
+            doc:name="Send Invalid Records Warning Email"
+            doc:description="Sends the rendered HTML warning email with invalid record details to the support team">
+            <email:to-addresses>
+                <email:to-address value="${email.support.to}" />
+            </email:to-addresses>
+            <email:body contentType="text/html">
+                <email:content>#[payload]</email:content>
+            </email:body>
+        </email:send>
+
+        <logger level="INFO"
+            message="#['[NOTIFY-SENT] Invalid-records notification dispatched | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN')]"
+            doc:name="Log Notification Sent"
+            doc:description="Confirms the invalid-records warning email was dispatched" />
+    </sub-flow>
+
+
+    <!-- ===================================================================
+         SUB-FLOW 3: System Error Notification
+         Triggered by the global error handler for unexpected runtime errors
+    =================================================================== -->
+    <sub-flow name="notify-system-error-subflow"
+        doc:name="Notify System Error"
+        doc:description="System Layer: Captures error context into variables (error object not directly available inside Parse Template), renders system-error-email.html, and sends the critical alert email.">
+
+        <logger level="ERROR"
+            message="#['[NOTIFY] Critical system-error alert | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | ErrorType: ' ++ (error.errorType.identifier default 'UNKNOWN')]"
+            doc:name="Log System Error Alert"
+            doc:description="Logs that the system error critical alert is being dispatched" />
+
+        <!-- Capture error object fields into variables BEFORE parse-template
+             (the error object is not directly accessible inside template expressions) -->
+        <set-variable variableName="errorType"
+            value="#[error.errorType.identifier default 'UNKNOWN']"
+            doc:name="Set errorType"
+            doc:description="Captures error type identifier for template rendering" />
+        <set-variable variableName="errorDescription"
+            value="#[error.description default 'No description available']"
+            doc:name="Set errorDescription"
+            doc:description="Captures error description for template rendering" />
+        <set-variable variableName="errorTimestamp"
+            value="#[now() as String {format:'dd-MM-yyyy HH:mm:ss'}]"
+            doc:name="Set errorTimestamp"
+            doc:description="Captures the current timestamp at point of error for template rendering" />
+        <set-variable variableName="sourceDirectory"
+            value="${file.source.directory}"
+            doc:name="Set sourceDirectory"
+            doc:description="Provides source folder path to the template for diagnostics guidance" />
+
+        <!-- Render HTML body from external template -->
+        <parse-template
+            location="templates/email/system-error-email.html"
+            doc:name="Render System Error Email Template"
+            doc:description="Renders system-error-email.html with vars.correlationId, processDate, errorType, errorDescription, errorTimestamp, sourceDirectory injected. Output is the critical alert HTML email body." />
+
+        <email:send config-ref="email-smtp-config"
+            fromAddress="${email.from}"
+            subject="${email.subject.systemError}"
+            doc:name="Send System Error Critical Alert"
+            doc:description="Sends the rendered HTML critical alert email to the backend support team">
+            <email:to-addresses>
+                <email:to-address value="${email.support.to}" />
+            </email:to-addresses>
+            <email:body contentType="text/html">
+                <email:content>#[payload]</email:content>
+            </email:body>
+        </email:send>
+
+        <logger level="INFO"
+            message="#['[NOTIFY-SENT] System-error critical alert dispatched | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN')]"
+            doc:name="Log Alert Sent"
+            doc:description="Confirms the system error critical alert email was dispatched" />
+    </sub-flow>
+
+
+    <!-- ===================================================================
+         SUB-FLOW 4: Success Summary Notification
+         Triggered after every successful batch on-complete
+    =================================================================== -->
+    <sub-flow name="notify-success-summary-subflow"
+        doc:name="Notify Success Summary"
+        doc:description="System Layer: Sets template variables, renders success-summary-email.html via Parse Template, and sends the completion summary email for operational monitoring.">
+
+        <logger level="INFO"
+            message="#['[NOTIFY] Success summary | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN')]"
+            doc:name="Log Success Summary Start"
+            doc:description="Logs that the success summary notification is being dispatched" />
+
+        <!-- Set variables consumed by the HTML template -->
+        <set-variable variableName="targetDirectory"
+            value="${file.target.directory}"
+            doc:name="Set targetDirectory"
+            doc:description="Provides the SFCC output folder path to the Parse Template" />
+
+        <!-- Render HTML body from external template -->
+        <parse-template
+            location="templates/email/success-summary-email.html"
+            doc:name="Render Success Summary Email Template"
+            doc:description="Renders success-summary-email.html with vars.correlationId, processDate, batchSummary (totalRecords, successfulRecords, failedRecords), targetDirectory injected. Output is the summary HTML email body." />
+
+        <email:send config-ref="email-smtp-config"
+            fromAddress="${email.from}"
+            subject="${email.subject.success}"
+            doc:name="Send Success Summary Email"
+            doc:description="Sends the rendered HTML success summary email for operational visibility and SLA reporting">
+            <email:to-addresses>
+                <email:to-address value="${email.support.to}" />
+            </email:to-addresses>
+            <email:body contentType="text/html">
+                <email:content>#[payload]</email:content>
+            </email:body>
+        </email:send>
+
+        <logger level="INFO"
+            message="#['[NOTIFY-SENT] Success summary dispatched | CorrelationId: ' ++ (vars.correlationId default 'UNKNOWN') ++ ' | Total: ' ++ (vars.batchSummary.totalRecords as String default '0') ++ ' | Valid: ' ++ (vars.batchSummary.successfulRecords as String default '0') ++ ' | Invalid: ' ++ (vars.batchSummary.failedRecords as String default '0')]"
+            doc:name="Log Success Summary Sent"
+            doc:description="Confirms the success summary email was dispatched with record counts" />
+    </sub-flow>
+
+</mule>
