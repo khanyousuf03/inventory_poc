@@ -1,0 +1,65 @@
+
+# FILE SYSTEM CONFIGURATION
+
+file:
+  # Source folder where Oracle WMS deposits the full inventory CSV at 1 AM daily
+  source:
+    directory: "C:/MuleRepo/inventory-sync-poc/src/main/resources/input"
+    filename: "inventory_full.csv"
+    
+  # Archive folder to move processed files (prevents reprocessing)
+  archive:
+    directory: "C:/MuleRepo/inventory-sync-poc/src/main/resources/archive"
+    
+  # Target folder where per-store inventory files are written for SFCC consumption
+  target:
+    directory: "C:/Users/MdWasimAnsari/Documents/salesforcePoc"
+    
+  # Error folder for files that could not be processed
+  error:
+    directory: "C:/MuleRepo/inventory-sync-poc/src/main/resources/error"
+
+
+# SCHEDULER CONFIGURATION
+
+scheduler:
+  # Production: fires daily at 4:00 AM
+  cron: "0 0 4 * * ?"
+  timezone: "America/New_York"
+
+
+# BATCH PROCESSING CONFIGURATION
+
+
+batch:
+  blockSize: "2000"
+  maxConcurrency: "1"
+  jobName: "inventory-batch-job"
+
+
+# EMAIL NOTIFICATION CONFIGURATION
+email:
+  smtp:
+    host: "smtp.gmail.com"
+    port: "587"
+    username: "wasiminfo16@gmail.com"
+    password: "zwhlgesmawbktrrw"
+    tls: "true"
+
+  from: "mulesoft-integration@retailcompany.com"
+  support:
+    to: "wasiminfo16@gmail.com"
+  subject:
+    fileNotFound: "[ALERT] Inventory Sync - Source File Not Found"
+    invalidRecords: "[WARNING] Inventory Sync - Invalid Records Detected"
+    systemError: "[ERROR] Inventory Sync - System Error Occurred"
+    success: "[INFO] Inventory Sync - Processing Completed Successfully"
+
+
+# APPLICATION METADATA
+
+app:
+  name: "inventory-sync-poc"
+  version: "1.0.0"
+  environment: "dev"
+  correlationIdPrefix: "INV-SYNC"

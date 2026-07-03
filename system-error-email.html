@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family:Arial,sans-serif;margin:20px;">
+
+  <h2 style="color:#cc0000;">&#128681; Inventory Sync CRITICAL ERROR</h2>
+  <p>
+    A system error has occurred during the inventory synchronisation process.
+    <b>Immediate attention may be required.</b>
+  </p>
+
+  <table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;width:600px;">
+    <tr style="background:#f2f2f2;">
+      <td><b>Correlation ID</b></td>
+      <td>#[vars.correlationId default 'UNKNOWN']</td>
+    </tr>
+    <tr>
+      <td><b>Process Date</b></td>
+      <td>#[vars.processDate default 'N/A']</td>
+    </tr>
+    <tr style="background:#ffe6e6;">
+      <td><b>Error Type</b></td>
+      <td style="color:#cc0000;"><b>#[vars.errorType default 'UNKNOWN']</b></td>
+    </tr>
+    <tr>
+      <td><b>Error Description</b></td>
+      <td>#[vars.errorDescription default 'No description available']</td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Error Timestamp</b></td>
+      <td>#[vars.errorTimestamp default now() as String {format:'dd-MM-yyyy HH:mm:ss'}]</td>
+    </tr>
+    <tr>
+      <td><b>Application</b></td>
+      <td>inventory-sync-poc</td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Next Scheduled Retry</b></td>
+      <td>4:00 AM (automatic)</td>
+    </tr>
+  </table>
+
+  <br/>
+  <p><b>&#9888; Action Required:</b></p>
+  <ul>
+    <li>Investigate the root cause using the <b>Correlation ID</b> above in the application logs</li>
+    <li>Check that the Oracle WMS source folder (<b>#[vars.sourceDirectory default 'N/A']</b>) is accessible</li>
+    <li>Verify the SFCC target folder has <b>write permissions</b></li>
+    <li>Confirm disk space is available on the application server</li>
+    <li>The scheduler will automatically retry at the <b>next 4 AM run</b></li>
+    <li>If urgent, manually place the inventory file and trigger the job after resolving the root cause</li>
+  </ul>
+
+  <p style="color:#666;font-size:11px;">
+    This is an automated critical alert from <b>inventory-sync-poc</b> |
+    Correlation ID: #[vars.correlationId default 'UNKNOWN']
+  </p>
+
+</body>
+</html>

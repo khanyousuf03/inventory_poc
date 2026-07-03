@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family:Arial,sans-serif;margin:20px;">
+
+  <h2 style="color:#006600;">&#10003; Inventory Sync Completed Successfully</h2>
+  <p>
+    The daily inventory synchronisation batch job has completed.
+    Per-store inventory files are ready for <b>Salesforce Commerce Cloud (SFCC)</b> consumption
+    for ROPIS / BOPIS / Ship-from-Store (SFS) order fulfilment.
+  </p>
+
+  <table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;width:600px;">
+    <tr style="background:#f2f2f2;">
+      <td><b>Correlation ID</b></td>
+      <td>#[vars.correlationId default 'UNKNOWN']</td>
+    </tr>
+    <tr>
+      <td><b>Process Date</b></td>
+      <td>#[vars.processDate default 'N/A']</td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Total Records Processed</b></td>
+      <td>#[(vars.batchSummary.totalRecords default 0) as String]</td>
+    </tr>
+    <tr>
+      <td><b>Valid Records (Output Files Written)</b></td>
+      <td style="color:green;"><b>#[(vars.batchSummary.successfulRecords default 0) as String]</b></td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Invalid Records (Filtered Out)</b></td>
+      <td><b>#[(vars.batchSummary.failedRecords default 0) as String]</b></td>
+    </tr>
+    <tr>
+      <td><b>Output Location</b></td>
+      <td><code>#[vars.targetDirectory default 'N/A']</code></td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Output File Pattern</b></td>
+      <td><code>inventory_{storeId}_#[vars.processDate default ''].csv</code></td>
+    </tr>
+    <tr>
+      <td><b>Completion Timestamp</b></td>
+      <td>#[now() as String {format:'dd-MM-yyyy HH:mm:ss'}]</td>
+    </tr>
+    <tr style="background:#e6ffe6;">
+      <td><b>Status</b></td>
+      <td style="color:#006600;"><b>&#10003; COMPLETED SUCCESSFULLY</b></td>
+    </tr>
+  </table>
+
+  <br/>
+  <p>
+    Per-store inventory files have been written to
+    <b><code>#[vars.targetDirectory default 'N/A']</code></b>
+    and are available for SFCC to consume for pick-up and ship-from-store order fulfilment.
+  </p>
+
+  #[if ((vars.batchSummary.failedRecords default 0) > 0)
+    '<p style="color:#e65c00;"><b>&#9888; Note:</b> ' ++ ((vars.batchSummary.failedRecords default 0) as String) ++ ' invalid record(s) were filtered out during processing. A separate warning email has been sent with full details.</p>'
+  else '']
+
+  <p style="color:#666;font-size:11px;">
+    This is an automated success notification from <b>inventory-sync-poc</b> |
+    Correlation ID: #[vars.correlationId default 'UNKNOWN']
+  </p>
+
+</body>
+</html>

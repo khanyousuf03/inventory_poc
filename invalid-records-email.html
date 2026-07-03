@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family:Arial,sans-serif;margin:20px;">
+
+  <h2 style="color:#e65c00;">&#9888; Inventory Sync Warning: Invalid Records Detected</h2>
+  <p>
+    The batch processing job completed, but some records failed validation.
+    <b>Valid records have been processed normally and per-store files are ready.</b>
+  </p>
+
+  <table border="1" cellpadding="8" cellspacing="0" style="border-collapse:collapse;width:600px;">
+    <tr style="background:#f2f2f2;">
+      <td><b>Correlation ID</b></td>
+      <td>#[vars.correlationId default 'UNKNOWN']</td>
+    </tr>
+    <tr>
+      <td><b>Process Date</b></td>
+      <td>#[vars.processDate default 'N/A']</td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Total Records</b></td>
+      <td>#[(vars.batchSummary.totalRecords default 0) as String]</td>
+    </tr>
+    <tr>
+      <td><b>Valid Records Processed</b></td>
+      <td style="color:green;"><b>#[(vars.batchSummary.successfulRecords default 0) as String]</b></td>
+    </tr>
+    <tr style="background:#ffe6e6;">
+      <td><b>Invalid Records (Failed)</b></td>
+      <td style="color:#cc0000;"><b>#[(vars.batchSummary.failedRecords default 0) as String]</b></td>
+    </tr>
+    <tr style="background:#f2f2f2;">
+      <td><b>Output Location</b></td>
+      <td>#[vars.targetDirectory default 'N/A']</td>
+    </tr>
+    <tr>
+      <td><b>Run Timestamp</b></td>
+      <td>#[now() as String {format:'dd-MM-yyyy HH:mm:ss'}]</td>
+    </tr>
+  </table>
+
+  <br/>
+  <h3>Invalid Records Detail</h3>
+  <p><i>Format: SKU, StoreId, Type, Quantity, Timestamp, [VALIDATION_ERROR]</i></p>
+  <pre style="background:#f9f9f9;padding:12px;border:1px solid #ddd;font-size:12px;
+              overflow-x:auto;max-width:800px;white-space:pre-wrap;">#[vars.invalidRecordsContent default '(No detail available - error file could not be read)']</pre>
+
+  <p><b>&#9888; Action Required:</b></p>
+  <ul>
+    <li>Review the invalid records listed above</li>
+    <li>Correct the data in <b>Oracle WMS</b> according to the validation rules below</li>
+    <li>Ensure corrected records are included in the <b>next nightly inventory export</b></li>
+  </ul>
+
+  <h4>Validation Rules Reminder</h4>
+  <ul>
+    <li><b>All 5 fields are mandatory:</b> SKU, StoreId, Type, Quantity, Timestamp</li>
+    <li><b>Quantity:</b> must be a whole number (integer, no decimal point)</li>
+    <li><b>Type:</b> must be exactly <code>Standard</code> or <code>Backorder</code></li>
+  </ul>
+
+  <p style="color:#666;font-size:11px;">
+    This is an automated warning from <b>inventory-sync-poc</b> |
+    Correlation ID: #[vars.correlationId default 'UNKNOWN']
+  </p>
+
+</body>
+</html>
